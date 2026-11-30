@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   createCustomer,
   createShopkeeper,
@@ -7,6 +10,8 @@ import {
   deleteCustomer,
   deleteTransaction,
   findCustomer,
+  findShopkeeperByPhone,
+  initializeDataStore,
   listTransactions,
   updateTransaction,
 } from '../services/dataStore.js';
@@ -142,4 +147,39 @@ test('editing and deleting transactions recalculate balances without allowing ne
   assert.equal(settledCustomer.totalPaid, 0);
   assert.equal(settledCustomer.dueDate, null);
   assert.equal((await listTransactions(shopkeeper.id, customer.id)).length, 0);
+});
+
+test('local data survives reinitializing the development data store', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'apna-khata-data-'));
+  const filePath = join(directory, 'local-store.json');
+  try {
+    await initializeDataStore(filePath);
+    const shopkeeper = await createShopkeeper({ phone: '+919000000003', preferredLanguage: 'te' });
+    const customer = await createCustomer(shopkeeper.id, {
+      name: 'Persistent Customer',
+      phone: '+91 90000 00003',
+      address: '',
+    });
+    await createTransaction(shopkeeper.id, customer, {
+      type: 'credit',
+      amount: 450,
+      transactionDate: '2026-11-30',
+      dueDate: '2026-12-30',
+      voiceInput: 'Persistent Customer took groceries worth 450',
+      detectedLanguage: 'en',
+    });
+
+    await initializeDataStore(filePath);
+
+    const restoredShopkeeper = await findShopkeeperByPhone(shopkeeper.phone);
+    const restoredCustomer = await findCustomer(shopkeeper.id, customer.id);
+    const restoredTransactions = await listTransactions(shopkeeper.id, customer.id);
+    assert.equal(restoredShopkeeper.id, shopkeeper.id);
+    assert.equal(restoredShopkeeper.preferredLanguage, 'te');
+    assert.equal(restoredCustomer.balance, 450);
+    assert.equal(restoredTransactions.length, 1);
+    assert.equal(restoredTransactions[0].amount, 450);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

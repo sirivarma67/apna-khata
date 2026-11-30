@@ -1,15 +1,82 @@
- import { randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import mongoose from 'mongoose';
 import User from '../models/User.js';
- import Shopkeeper from '../models/Shopkeeper.js';
+import Shopkeeper from '../models/Shopkeeper.js';
 import Customer from '../models/Customer.js';
 import Transaction from '../models/Transaction.js';
 
+const defaultLocalDataPath = fileURLToPath(new URL('../data/local-store.json', import.meta.url));
 const memory = {
   shopkeepers: new Map(),
   customers: new Map(),
   transactions: new Map(),
 };
+let localDataPath = null;
+let persistenceQueue = Promise.resolve();
+
+export async function initializeDataStore(filePath) {
+  localDataPath = resolve(filePath || process.env.LOCAL_DATA_FILE || defaultLocalDataPath);
+  persistenceQueue = Promise.resolve();
+
+  let contents;
+  try {
+    contents = await readFile(localDataPath, 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    memory.shopkeepers.clear();
+    memory.customers.clear();
+    memory.transactions.clear();
+    return;
+  }
+
+  let snapshot;
+  try {
+    snapshot = JSON.parse(contents);
+  } catch (error) {
+    throw new Error(`Local data store is invalid JSON: ${localDataPath}.`, { cause: error });
+  }
+  if (
+    snapshot?.version !== 1
+    || !Array.isArray(snapshot.shopkeepers)
+    || !Array.isArray(snapshot.customers)
+    || !Array.isArray(snapshot.transactions)
+  ) {
+    throw new Error(`Local data store has an unsupported format: ${localDataPath}.`);
+  }
+
+  const loadRecords = (records, collection) => {
+    collection.clear();
+    for (const record of records) {
+      if (!record || typeof record.id !== 'string' || collection.has(record.id)) {
+        throw new Error(`Local data store contains an invalid or duplicate record: ${localDataPath}.`);
+      }
+      collection.set(record.id, record);
+    }
+  };
+  loadRecords(snapshot.shopkeepers, memory.shopkeepers);
+  loadRecords(snapshot.customers, memory.customers);
+  loadRecords(snapshot.transactions, memory.transactions);
+}
+
+function persistLocalData() {
+  if (!localDataPath) return Promise.resolve();
+  const snapshot = JSON.stringify({
+    version: 1,
+    shopkeepers: Array.from(memory.shopkeepers.values()),
+    customers: Array.from(memory.customers.values()),
+    transactions: Array.from(memory.transactions.values()),
+  });
+  const temporaryPath = `${localDataPath}.${process.pid}.tmp`;
+  persistenceQueue = persistenceQueue.then(async () => {
+    await mkdir(dirname(localDataPath), { recursive: true });
+    await writeFile(temporaryPath, snapshot, 'utf8');
+    await rename(temporaryPath, localDataPath);
+  });
+  return persistenceQueue;
+}
 
 function isMongo() {
   if (mongoose.connection.readyState === 1) return true;
@@ -189,6 +256,7 @@ export async function createShopkeeper(profile) {
   }
   const shopkeeper = { ...profile, id: randomUUID(), createdAt: new Date(), updatedAt: new Date() };
   memory.shopkeepers.set(shopkeeper.id, shopkeeper);
+  await persistLocalData();
   return shopkeeper;
 }
 
@@ -204,6 +272,7 @@ export async function updateShopkeeper(id, updates) {
   const shopkeeper = memory.shopkeepers.get(id);
   if (!shopkeeper) return null;
   Object.assign(shopkeeper, updates, { updatedAt: new Date() });
+  await persistLocalData();
   return shopkeeper;
 }
 
@@ -235,6 +304,7 @@ export async function createCustomer(shopkeeperId, data) {
     updatedAt: new Date(),
   };
   memory.customers.set(customer.id, customer);
+  await persistLocalData();
   return customer;
 }
 
@@ -293,6 +363,7 @@ export async function updateCustomer(shopkeeperId, customerId, updates) {
   const customer = await findCustomer(shopkeeperId, customerId);
   if (!customer) return null;
   Object.assign(customer, updates, { updatedAt: new Date() });
+  await persistLocalData();
   return customer;
 }
 
@@ -331,6 +402,7 @@ export async function deleteCustomer(shopkeeperId, customerId) {
       memory.transactions.delete(transactionId);
     }
   }
+  await persistLocalData();
   return true;
 }
 
@@ -436,6 +508,7 @@ export async function updateTransaction(shopkeeperId, transactionId, updates) {
   memory.transactions.set(transactionId, updatedTransaction);
   const updatedCustomer = { ...customer, ...summary, updatedAt: new Date() };
   memory.customers.set(customer.id, updatedCustomer);
+  await persistLocalData();
   return {
     transaction: { ...updatedTransaction, customerName: customer.name },
     customer: updatedCustomer,
@@ -499,6 +572,7 @@ export async function deleteTransaction(shopkeeperId, transactionId) {
   if (summary.balance < 0) return { error: 'balance_exceeded' };
   memory.transactions.delete(transactionId);
   memory.customers.set(customer.id, { ...customer, ...summary, updatedAt: new Date() });
+  await persistLocalData();
   return true;
 }
 
@@ -570,6 +644,7 @@ export async function createTransaction(shopkeeperId, customer, transaction) {
   };
   memory.customers.set(customer.id, updatedCustomer);
   memory.transactions.set(record.id, record);
+  await persistLocalData();
   return {
     transaction: { ...record, customerName: customer.name },
     customer: updatedCustomer,

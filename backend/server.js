@@ -8,6 +8,7 @@ import User from './models/User.js';
 import Customer from './models/Customer.js';
 import Transaction from './models/Transaction.js';
 import apiRouter from './routes/api.js';
+import { initializeDataStore } from './services/dataStore.js';
 
 const app = express();
 const port = Number(process.env.PORT) || 4000;
@@ -55,6 +56,7 @@ async function start() {
     if (process.env.NODE_ENV === 'production') {
       throw new Error('MONGODB_URI is required in production.');
     }
+    await initializeDataStore();
     console.info('Running in Development Mode (Local Storage)');
   } else {
     try {

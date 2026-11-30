@@ -207,8 +207,9 @@ With MongoDB configured, transaction creation and the customer's balance update
 run together in a MongoDB transaction. When `MONGODB_URI` is set, the API uses MongoDB so customer,
 transaction, account, shop and language data persist across sessions and
 restarts. In development without a URI, it starts in local development mode
-using an in-memory data store; that data is temporary and resets when the API
-restarts. Production requires `MONGODB_URI`.
+using an ignored JSON data file under `backend/data/`, so local accounts,
+customers and transactions survive API restarts. This file-backed mode is for
+development only; production requires `MONGODB_URI`.
 
 ---
 
@@ -266,7 +267,8 @@ Voice recognition requires a supported browser and microphone permission.
 
 `MONGODB_URI` is optional in development. Set it in `.env` to automatically use
 a MongoDB deployment that supports replica-set transactions; without it, the
-backend starts in local-storage development mode. No `.env` file is required.
+backend starts in persistent local-file development mode. No `.env` file is
+required.
 
 OTP delivery is intentionally not simulated as a real SMS integration: in
 development the API returns a demo code; production login returns a clear
