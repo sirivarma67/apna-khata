@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCustomer, createShopkeeper, createTransaction, deleteCustomer, findCustomer } from '../services/dataStore.js';
+import {
+  createCustomer,
+  createShopkeeper,
+  createTransaction,
+  deleteCustomer,
+  deleteTransaction,
+  findCustomer,
+  listTransactions,
+  updateTransaction,
+} from '../services/dataStore.js';
 
 test('customer credit and payments keep outstanding balance consistent', async () => {
   const shopkeeper = await createShopkeeper({ phone: `+91${Date.now()}` });
@@ -73,4 +82,64 @@ test('prevents archiving a customer with an outstanding balance', async () => {
   });
   assert.equal(await deleteCustomer(shopkeeper.id, customer.id), true);
   assert.equal(await findCustomer(shopkeeper.id, customer.id), null);
+});
+
+test('editing and deleting transactions recalculate balances without allowing negative balances', async () => {
+  const shopkeeper = await createShopkeeper({ phone: '+919000000002' });
+  const customer = await createCustomer(shopkeeper.id, {
+    name: 'Editable Customer',
+    phone: '+91 90000 00002',
+    address: '',
+  });
+  const credit = await createTransaction(shopkeeper.id, customer, {
+    type: 'credit',
+    amount: 800,
+    transactionDate: '2026-11-27',
+    dueDate: '2026-12-27',
+    voiceInput: 'Editable Customer took groceries worth 800',
+    detectedLanguage: 'en',
+  });
+  const payment = await createTransaction(shopkeeper.id, credit.customer, {
+    type: 'payment',
+    amount: 300,
+    transactionDate: '2026-11-28',
+    dueDate: null,
+    voiceInput: 'Editable Customer paid 300',
+    detectedLanguage: 'en',
+  });
+
+  const rejectedEdit = await updateTransaction(shopkeeper.id, credit.transaction.id, {
+    type: 'credit',
+    amount: 200,
+    transactionDate: '2026-11-27',
+    dueDate: '2026-12-27',
+    voiceInput: 'Edited credit',
+    detectedLanguage: 'en',
+  });
+  assert.equal(rejectedEdit.error, 'balance_exceeded');
+  assert.equal((await findCustomer(shopkeeper.id, customer.id)).balance, 500);
+
+  const edited = await updateTransaction(shopkeeper.id, credit.transaction.id, {
+    type: 'credit',
+    amount: 1000,
+    transactionDate: '2026-11-27',
+    dueDate: '2026-12-30',
+    voiceInput: 'Edited credit',
+    detectedLanguage: 'en',
+  });
+  assert.equal(edited.customer.balance, 700);
+  assert.equal(edited.customer.totalCredit, 1000);
+  assert.equal(edited.customer.totalPaid, 300);
+  assert.equal(edited.customer.dueDate, '2026-12-30');
+
+  assert.equal((await deleteTransaction(shopkeeper.id, credit.transaction.id)).error, 'balance_exceeded');
+  assert.equal(await deleteTransaction(shopkeeper.id, payment.transaction.id), true);
+  assert.equal((await findCustomer(shopkeeper.id, customer.id)).balance, 1000);
+  assert.equal(await deleteTransaction(shopkeeper.id, credit.transaction.id), true);
+  const settledCustomer = await findCustomer(shopkeeper.id, customer.id);
+  assert.equal(settledCustomer.balance, 0);
+  assert.equal(settledCustomer.totalCredit, 0);
+  assert.equal(settledCustomer.totalPaid, 0);
+  assert.equal(settledCustomer.dueDate, null);
+  assert.equal((await listTransactions(shopkeeper.id, customer.id)).length, 0);
 });

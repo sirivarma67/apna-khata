@@ -15,3 +15,8 @@ api.interceptors.request.use((config) => {
 export function getApiError(error, language = 'en') {
   return localizeApiError(error, language);
 }
+
+export async function searchCustomers(query) {
+  const { data } = await api.get('/customers/search', { params: { q: query } });
+  return data.customers;
+}

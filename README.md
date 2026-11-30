@@ -113,9 +113,11 @@ updates the outstanding balance automatically.
 - Customer matching is local rule-based logic, not a hosted AI model
 
 ### Confirmation Flow
-Financial information is never saved automatically.
+Every complete command is shown in the review flow after speech ends. Nothing
+is saved until the shopkeeper confirms; unclear commands can be edited before
+they are saved.
 
-Users can:
+For commands that need review, users can:
 
 - Confirm
 - Edit
@@ -200,11 +202,13 @@ apna-khata/
 
 ## 🗄️ Database
 
-Mongoose models are defined for `Shopkeeper`, `Customer`, and `Transaction`.
-Transaction creation and the customer's balance update run together in a MongoDB
-transaction. Use MongoDB Atlas or another replica-set deployment for persistence.
-Without `MONGODB_URI`, the API starts in demo-only in-memory mode; records are
-cleared when the API process restarts.
+Mongoose models are defined for `User`, `Customer`, and `Transaction`.
+With MongoDB configured, transaction creation and the customer's balance update
+run together in a MongoDB transaction. When `MONGODB_URI` is set, the API uses MongoDB so customer,
+transaction, account, shop and language data persist across sessions and
+restarts. In development without a URI, it starts in local development mode
+using an in-memory data store; that data is temporary and resets when the API
+restarts. Production requires `MONGODB_URI`.
 
 ---
 
@@ -223,6 +227,8 @@ PATCH  /api/customers/:id
 DELETE /api/customers/:id
 GET    /api/transactions
 POST   /api/transactions       (confirmed transactions only)
+PATCH  /api/transactions/:id
+DELETE /api/transactions/:id
 GET    /api/reports
 GET    /api/reminders
 GET    /api/reminders/:customerId
@@ -234,16 +240,16 @@ GET    /api/health
 ## 🚀 Getting Started
 
 From the repository root, install dependencies and start both the API and Vite
-frontend:
+frontend. MongoDB is optional in development:
 
 ```bash
 npm install
 npm run dev
 ```
 
-The Vite server prints its local URL. The demo phone number is `9876543210`;
-development mode displays the OTP in the login screen (`123456` for that demo
-number). The demo account starts with sample khatas.
+The Vite server prints its local URL. In development, the default demo phone
+number is `9876543210`; the login screen displays its OTP (`123456`). New
+accounts start with an empty ledger.
 
 Run tests and a production frontend build with:
 
@@ -258,9 +264,9 @@ Voice recognition requires a supported browser and microphone permission.
 
 ## 🔑 Environment Variables
 
-Copy `.env.example` to `.env` to configure the backend. `MONGODB_URI` is optional
-for a quick in-memory demo, but required for persistent data. MongoDB must support
-replica-set transactions.
+`MONGODB_URI` is optional in development. Set it in `.env` to automatically use
+a MongoDB deployment that supports replica-set transactions; without it, the
+backend starts in local-storage development mode. No `.env` file is required.
 
 OTP delivery is intentionally not simulated as a real SMS integration: in
 development the API returns a demo code; production login returns a clear

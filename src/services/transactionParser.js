@@ -113,10 +113,11 @@ function parseDueDate(text, transactionDate, now) {
 }
 
 function parseTransactionDate(text, now) {
-  if (/\byesterday\b|నిన్న|कल\s+(?:दिया|भुगतान)/i.test(text)) return shiftDate(now, -1);
-  if (/\btomorrow\b|రేపు/i.test(text)) return shiftDate(now, 1);
-  const transactionText = text.replace(/\b(?:due(?:\s+date)?|payment\s+due|pay(?:ment)?\s+by|by)\s+(?:on\s+)?\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/gi, ' ');
-  const dated = monthDate(transactionText, now, false);
+  const withoutDueDate = text
+    .replace(/\b(?:due(?:\s+date)?|payment\s+due|pay(?:ment)?\s+by|by)\s+(?:(?:after|in)\s+\d{1,3}\s+days?|(?:on\s+)?(?:tomorrow|yesterday|\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)))\b/gi, ' ');
+  if (/\byesterday\b|నిన్న|कल\s+(?:दिया|भुगतान)/i.test(withoutDueDate)) return shiftDate(now, -1);
+  if (/\btomorrow\b|రేపు/i.test(withoutDueDate)) return shiftDate(now, 1);
+  const dated = monthDate(withoutDueDate, now, false);
   return dated || isoDate(now);
 }
 

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useLocation, useParams } from 'react-router-dom';
 import Icon from '../components/Icon.jsx';
 import LoadingScreen from '../components/LoadingScreen.jsx';
 import useApiData from '../hooks/useApiData.js';
@@ -34,15 +34,17 @@ function dueDescription(date, t) {
 export default function CustomerDetails() {
   const { language, t } = useTranslation();
   const { user } = useAuth();
+  const location = useLocation();
   const locale = ({ en: 'en-IN', te: 'te-IN', hi: 'hi-IN' })[language];
   const { customerId } = useParams();
   const { data, loading, error, refetch } = useApiData(`/customers/${customerId}`, null);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState(location.state?.notice || '');
   const [actionError, setActionError] = useState('');
   const [paymentAmount, setPaymentAmount] = useState('');
   const [showPaymentForm, setShowPaymentForm] = useState(false);
   const [saving, setSaving] = useState(false);
   const [reminder, setReminder] = useState(null);
+  const [editingTransaction, setEditingTransaction] = useState(null);
   const customer = data?.customer;
   const transactions = data?.transactions || [];
 
@@ -59,6 +61,7 @@ export default function CustomerDetails() {
         confirmed: true,
         detectedLanguage: 'unknown',
       });
+      setReminder(null);
       setPaymentAmount('');
       setShowPaymentForm(false);
       setNotice(t('customer.paymentRecorded'));
@@ -85,6 +88,47 @@ export default function CustomerDetails() {
       });
     } catch (requestError) {
       setActionError(getApiError(requestError, language));
+    }
+  };
+
+  const saveTransactionEdit = async (event) => {
+    event.preventDefault();
+    setSaving(true);
+    setActionError('');
+    try {
+      await api.patch(`/transactions/${editingTransaction.id}`, {
+        type: editingTransaction.type,
+        amount: Number(editingTransaction.amount),
+        transactionDate: editingTransaction.transactionDate,
+        dueDate: editingTransaction.type === 'credit' ? editingTransaction.dueDate : null,
+        voiceInput: editingTransaction.voiceInput,
+        detectedLanguage: editingTransaction.detectedLanguage,
+        confirmed: true,
+      });
+      setReminder(null);
+      setEditingTransaction(null);
+      setNotice(t('customer.transactionUpdated'));
+      await refetch();
+    } catch (requestError) {
+      setActionError(getApiError(requestError, language));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const removeTransaction = async (transaction) => {
+    if (!window.confirm(t('customer.deleteTransactionConfirm'))) return;
+    setSaving(true);
+    setActionError('');
+    try {
+      await api.delete(`/transactions/${transaction.id}`);
+      setReminder(null);
+      setNotice(t('customer.transactionDeleted'));
+      await refetch();
+    } catch (requestError) {
+      setActionError(getApiError(requestError, language));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -127,8 +171,8 @@ export default function CustomerDetails() {
         <button className="button button-primary" type="button" onClick={() => { setShowPaymentForm((isOpen) => !isOpen); setActionError(''); }} disabled={customer.balance === 0 || saving}><Icon name="cash" size={18} /> {t('customer.receivePayment')}</button>
         <Link className="button button-outline" to={`/voice?customer=${customerId}`}><Icon name="mic" size={18} /> {t('customer.voiceUpdate')}</Link>
         <button className="button button-outline" type="button" onClick={prepareReminder} disabled={customer.balance === 0}><Icon name="message" size={18} /> {t('customer.prepareReminder')}</button>
-        <Link className="button button-outline" to="/customers"><Icon name="settings" size={18} /> {t('customers.editByVoice')}</Link>
-        <Link className="button button-danger-outline" to="/customers"><Icon name="close" size={18} /> {t('customers.deleteByVoice')}</Link>
+        <Link className="button button-outline" to={`/customers?command=${encodeURIComponent(`Update ${customer.name}`)}`}><Icon name="settings" size={18} /> {t('customers.editByVoice')}</Link>
+        <Link className="button button-danger-outline" to={`/customers?command=${encodeURIComponent(`Delete ${customer.name}`)}`}><Icon name="close" size={18} /> {t('customers.deleteByVoice')}</Link>
       </div>
       {showPaymentForm && (
         <form className="payment-form panel" onSubmit={receivePayment}>
@@ -161,8 +205,51 @@ export default function CustomerDetails() {
                 {transaction.dueDate && <small>{t('customer.dueLabel', { date: formatKhataDate(transaction.dueDate, 'short', locale) })}</small>}
               </div>
               <strong className={`timeline-amount ${transaction.type}`}>{transaction.type === 'credit' ? '+' : '−'}{formatCurrency(transaction.amount)}</strong>
+              <div className="timeline-actions">
+                <button className="text-button" type="button" disabled={saving} onClick={() => setEditingTransaction({
+                  id: transaction.id,
+                  type: transaction.type,
+                  amount: String(transaction.amount),
+                  transactionDate: typeof transaction.transactionDate === 'string'
+                    ? transaction.transactionDate.slice(0, 10)
+                    : new Date(transaction.transactionDate).toISOString().slice(0, 10),
+                  dueDate: transaction.dueDate || '',
+                    voiceInput: transaction.voiceInput || '',
+                    detectedLanguage: transaction.detectedLanguage || 'unknown',
+                })}>{t('customer.editTransaction')}</button>
+                <button className="text-button transaction-delete-action" type="button" disabled={saving} onClick={() => removeTransaction(transaction)}>{t('customer.deleteTransaction')}</button>
+              </div>
             </article>
           ))}
+          {editingTransaction && (
+            <form className="transaction-edit-form panel" onSubmit={saveTransactionEdit}>
+              <label>
+                {t('voice.transactionType')}
+                <select value={editingTransaction.type} onChange={(event) => setEditingTransaction((current) => ({ ...current, type: event.target.value }))}>
+                  <option value="credit">{t('voice.credit')}</option>
+                  <option value="payment">{t('voice.payment')}</option>
+                </select>
+              </label>
+              <label>
+                {t('voice.amount')}
+                <input type="number" min="1" max="100000000" step="1" required value={editingTransaction.amount} onChange={(event) => setEditingTransaction((current) => ({ ...current, amount: event.target.value }))} />
+              </label>
+              <label>
+                {t('voice.khataDate')}
+                <input type="date" required value={editingTransaction.transactionDate} onChange={(event) => setEditingTransaction((current) => ({ ...current, transactionDate: event.target.value }))} />
+              </label>
+              {editingTransaction.type === 'credit' && (
+                <label>
+                  {t('voice.dueDate')}
+                  <input type="date" required value={editingTransaction.dueDate} onChange={(event) => setEditingTransaction((current) => ({ ...current, dueDate: event.target.value }))} />
+                </label>
+              )}
+              <div className="transaction-edit-actions">
+                <button className="button button-outline" type="button" disabled={saving} onClick={() => setEditingTransaction(null)}>{t('common.cancel')}</button>
+                <button className="button button-primary" type="submit" disabled={saving}>{saving ? t('common.saving') : t('common.save')}</button>
+              </div>
+            </form>
+          )}
           {!transactions.length && <p className="empty-history">{t('customer.emptyHistory')}</p>}
         </div>
       </section>

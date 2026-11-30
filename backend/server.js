@@ -4,6 +4,9 @@ import express from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import mongoose from 'mongoose';
+import User from './models/User.js';
+import Customer from './models/Customer.js';
+import Transaction from './models/Transaction.js';
 import apiRouter from './routes/api.js';
 
 const app = express();
@@ -48,18 +51,32 @@ app.use((error, _request, response, _next) => {
 });
 
 async function start() {
-  if (process.env.MONGODB_URI) {
-    await mongoose.connect(process.env.MONGODB_URI);
-    console.info('Connected to MongoDB.');
+  if (!process.env.MONGODB_URI) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('MONGODB_URI is required in production.');
+    }
+    console.info('Running in Development Mode (Local Storage)');
   } else {
-    console.warn('MongoDB is not configured. Using demo-only in-memory data.');
+    try {
+      await mongoose.connect(process.env.MONGODB_URI);
+    } catch (error) {
+      await mongoose.disconnect();
+      throw new Error(`MongoDB connection failed (${error.name}). Check MONGODB_URI, database availability, and network access.`);
+    }
+    try {
+      await Promise.all([User.init(), Customer.init(), Transaction.init()]);
+    } catch (error) {
+      await mongoose.disconnect();
+      throw new Error(`MongoDB initialization failed (${error.name}). Check the database user’s index and schema permissions.`);
+    }
+    console.info('Connected to MongoDB.');
   }
   const host = process.env.HOST || '0.0.0.0';
   app.listen(port, host, () => console.info(`Apna Khata API listening on http://${host}:${port}`));
 }
 
 start().catch((error) => {
-  console.error('Unable to start the API:', error);
+  console.error(`Unable to start the API: ${error.message}`);
   process.exitCode = 1;
 });
 

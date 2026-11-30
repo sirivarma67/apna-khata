@@ -58,6 +58,9 @@ test('keeps khata date separate from a spoken due date', () => {
   const due = parseTransactionCommand('Ravi took groceries worth 850 due 15 December', customers, baseDate);
   assert.equal(due.transactionDate, '2026-11-27');
   assert.equal(due.dueDate, '2026-12-15');
+  const dueTomorrow = parseTransactionCommand('Ravi took groceries worth 850 due tomorrow', customers, baseDate);
+  assert.equal(dueTomorrow.transactionDate, '2026-11-27');
+  assert.equal(dueTomorrow.dueDate, '2026-11-28');
 });
 
 test('routes report and dues queries without creating transaction drafts', () => {

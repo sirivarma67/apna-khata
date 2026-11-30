@@ -36,7 +36,7 @@ export default function Dashboard() {
           <h1>{t('dashboard.welcome', { greeting, name: ownerName })}</h1>
           <p className="welcome-subtitle">{t('dashboard.subtitle')}</p>
         </div>
-        <Link to="/customers" className="button button-outline desktop-add">
+        <Link to="/customers?manualAdd=1" className="button button-outline desktop-add">
           <Icon name="plus" size={18} /> {t('dashboard.addCustomer')}
         </Link>
       </section>

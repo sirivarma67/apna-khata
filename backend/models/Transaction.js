@@ -1,10 +1,12 @@
 import mongoose from 'mongoose';
 
 const transactionSchema = new mongoose.Schema({
-  shopkeeperId: { type: mongoose.Schema.Types.ObjectId, ref: 'Shopkeeper', required: true, index: true },
+  ownerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  shopkeeperId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   customerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Customer', required: true, index: true },
   type: { type: String, enum: ['credit', 'payment'], required: true },
   amount: { type: Number, required: true, min: 1 },
+  description: { type: String, default: '', maxlength: 500 },
   transactionDate: { type: Date, required: true },
   dueDate: { type: String, default: null },
   voiceInput: { type: String, default: '', maxlength: 500 },
@@ -13,5 +15,7 @@ const transactionSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 transactionSchema.index({ shopkeeperId: 1, transactionDate: -1 });
+transactionSchema.index({ ownerId: 1, createdAt: -1 });
+transactionSchema.index({ ownerId: 1, customerId: 1, createdAt: -1 });
 
 export default mongoose.models.Transaction || mongoose.model('Transaction', transactionSchema);

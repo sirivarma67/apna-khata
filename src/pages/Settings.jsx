@@ -2,7 +2,7 @@ import { useState } from 'react';
 import Icon from '../components/Icon.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import useTranslation from '../i18n/useTranslation.js';
-import { getApiError } from '../services/api.js';
+import { api, getApiError } from '../services/api.js';
 
 export default function Settings() {
   const { user, updateProfile, logout } = useAuth();
@@ -35,6 +35,37 @@ export default function Settings() {
     try {
       await updateProfile({ preferredLanguage: event.target.value });
       setNotice('settings.languageUpdated');
+    } catch (requestError) {
+      setError(getApiError(requestError, language));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const downloadBackup = async () => {
+    setSaving(true);
+    setError('');
+    try {
+      const [profile, customers, transactions] = await Promise.all([
+        api.get('/auth/me'),
+        api.get('/customers'),
+        api.get('/transactions'),
+      ]);
+      const backup = {
+        exportedAt: new Date().toISOString(),
+        user: profile.data.user,
+        customers: customers.data.customers,
+        transactions: transactions.data.transactions,
+      };
+      const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `apna-khata-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setNotice('settings.backupCreated');
     } catch (requestError) {
       setError(getApiError(requestError, language));
     } finally {
@@ -78,10 +109,10 @@ export default function Settings() {
         </section>
         <section className="settings-group panel">
           <h2>{t('settings.yourData')}</h2>
-          <button className="setting-row" type="button" onClick={() => setNotice('settings.dataNotice')}>
+          <button className="setting-row" type="button" onClick={downloadBackup} disabled={saving}>
             <span className="setting-icon"><Icon name="backup" size={20} /></span>
             <span className="setting-copy"><strong>{t('settings.backup')}</strong><small>{t('settings.backupHelp')}</small></span>
-            <Icon name="arrow" size={17} className="setting-arrow" />
+            {saving ? t('common.saving') : <Icon name="arrow" size={17} className="setting-arrow" />}
           </button>
         </section>
         <section className="settings-group panel">

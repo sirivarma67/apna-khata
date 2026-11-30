@@ -177,7 +177,7 @@ h1 span { color: var(--green); }
 .payment-cancel { padding: 8px; color: var(--muted); border: 0; background: none; font-size: 11px; cursor: pointer; }
 .history-panel { padding: 21px 23px 10px; }
 .history-panel .section-heading { margin-bottom: 10px; }
-.timeline-item { position: relative; min-height: 76px; display: flex; align-items: center; gap: 12px; border-top: 1px solid #eff2ee; }
+.timeline-item { position: relative; min-height: 76px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; border-top: 1px solid #eff2ee; }
 .timeline-marker { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; }
 .timeline-marker.credit { color: #ba783f; background: #fff1e5; }
 .timeline-marker.payment { color: var(--green); background: var(--green-soft); }
@@ -185,6 +185,14 @@ h1 span { color: var(--green); }
 .timeline-copy strong { font-size: 12px; }
 .timeline-copy span { color: var(--muted); font-size: 10px; }
 .timeline-amount { font-size: 13px; }
+.timeline-actions { display: flex; gap: 8px; }
+.timeline-actions .text-button { padding: 5px 0; font-size: 10px; }
+.transaction-delete-action { color: #c85850; }
+.transaction-edit-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 14px; }
+.transaction-edit-form label { display: flex; flex-direction: column; gap: 5px; color: var(--muted); font-size: 10px; font-weight: 600; }
+.transaction-edit-form input, .transaction-edit-form select { min-width: 0; height: 40px; padding: 0 10px; border: 1px solid #e3eae2; border-radius: 9px; background: white; color: var(--text); }
+.transaction-edit-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px; }
+.transaction-edit-actions .button { min-height: 39px; }
 .empty-history { padding: 20px; color: var(--muted); text-align: center; font-size: 13px; }
 .inline-notice { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 15px; color: #315d36; background: #edf7ec; border: 1px solid #d5ead3; border-radius: 12px; font-size: 12px; }
 .not-found { align-items: flex-start; }
@@ -346,6 +354,9 @@ h1 span { color: var(--green); }
   .timeline-item { gap: 9px; }
   .timeline-copy strong { font-size: 11px; }
   .timeline-amount { font-size: 11px; }
+  .timeline-actions { width: 100%; justify-content: flex-end; }
+  .transaction-edit-form { grid-template-columns: 1fr; }
+  .transaction-edit-actions { grid-column: 1; }
   .voice-page { min-height: auto; }
   .voice-screen-card { min-height: 550px; padding: 29px 18px 22px; }
   .voice-screen-card h1 { font-size: 24px; }

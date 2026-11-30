@@ -3,9 +3,10 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import Icon from '../components/Icon.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import useApiData from '../hooks/useApiData.js';
-import { api, getApiError } from '../services/api.js';
+import { api, getApiError, searchCustomers } from '../services/api.js';
 import { formatCurrency } from '../utils/formatCurrency.js';
 import { getSpeechLocale, parseTransactionCommand } from '../services/transactionParser.js';
+import { findCustomerCandidate, parseCustomerCommand } from '../services/customerVoiceParser.js';
 import useTranslation from '../i18n/useTranslation.js';
 
 function todayISO() {
@@ -34,16 +35,64 @@ export default function VoiceScreen() {
   const [error, setError] = useState('');
   const [savedTransaction, setSavedTransaction] = useState(null);
   const [manualInput, setManualInput] = useState('');
+  const [voiceStatus, setVoiceStatus] = useState('idle');
   const recognitionRef = useRef(null);
+  const speechTimersRef = useRef({ silence: null, maximum: null, process: null, restart: null });
+  const listeningRef = useRef(false);
+  const transcriptRef = useRef('');
+  const confidenceRef = useRef(null);
+  const stoppingRef = useRef(false);
+  const finishListeningRef = useRef(null);
   const speechAvailable = Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
 
-  useEffect(() => () => recognitionRef.current?.stop(), []);
+  useEffect(() => () => {
+    stoppingRef.current = true;
+    listeningRef.current = false;
+    try {
+      recognitionRef.current?.stop();
+    } catch (stopError) {
+      if (stopError.name !== 'InvalidStateError') throw stopError;
+    }
+    Object.values(speechTimersRef.current).forEach((timer) => clearTimeout(timer));
+  }, []);
 
-  const reviewCommand = (spokenText) => {
+  const persistTransaction = async (details) => {
+    setSaving(true);
+    setVoiceStatus('processing');
+    try {
+      const { data } = await api.post('/transactions', {
+        customerId: details.customerId,
+        amount: Number(details.amount),
+        type: details.type,
+        transactionDate: details.transactionDate,
+        dueDate: details.type === 'credit' ? details.dueDate : null,
+        voiceInput: details.voiceInput,
+        detectedLanguage: details.detectedLanguage,
+        confirmed: true,
+      });
+      setSavedTransaction(data.transaction);
+      setPreview(null);
+      setVoiceStatus('saved');
+      return true;
+    } catch (requestError) {
+      setError(getApiError(requestError, language));
+      setVoiceStatus('idle');
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const reviewCommand = async (spokenText) => {
     setTranscript(spokenText);
     setError('');
     setMessage('');
     setSavedTransaction(null);
+    if (spokenText.trim().split(/\s+/).filter(Boolean).length < 2) {
+      setError(t('voice.fullCommandRequired'));
+      setVoiceStatus('idle');
+      return;
+    }
     const parsed = parseTransactionCommand(spokenText, customers);
     if (parsed.intent === 'reports') {
       navigate('/reports');
@@ -52,6 +101,56 @@ export default function VoiceScreen() {
     if (parsed.intent === 'dues') {
       navigate('/customers?filter=due');
       return;
+    }
+    const customerAction = parseCustomerCommand(spokenText);
+    const isCompleteCreditCommand = customerAction?.intent === 'add'
+      && parsed.customerId
+      && parsed.amount
+      && parsed.type === 'credit'
+      && !parsed.needsReview;
+    if (customerAction && !isCompleteCreditCommand) {
+      if (customerAction.intent === 'add') {
+        setVoiceStatus('processing');
+        try {
+          const { data } = await api.post('/customers', {
+            name: customerAction.name,
+            phone: '',
+            address: '',
+            voiceCreated: true,
+          });
+          refetchCustomers();
+          setMessage(data.alreadyExists
+            ? t('customers.customerAlreadyExists', { name: data.customer.name })
+            : t('customers.customerAdded'));
+        } catch (requestError) {
+          setError(getApiError(requestError, language));
+        } finally {
+          setVoiceStatus('idle');
+        }
+        return;
+      }
+      if (customerAction.intent === 'find') {
+        let match;
+        try {
+          const results = await searchCustomers(customerAction.name);
+          match = findCustomerCandidate(customerAction.name, results);
+        } catch (requestError) {
+          setError(getApiError(requestError, language));
+          setVoiceStatus('idle');
+          return;
+        }
+        if (!match) {
+          setError(t('customers.noMatch'));
+          setVoiceStatus('idle');
+          return;
+        }
+        navigate(`/customers/${match.customer.id}`, { state: { notice: t('customers.searchCompleted') } });
+        return;
+      }
+      if (customerAction.intent === 'edit' || customerAction.intent === 'delete') {
+        navigate(`/customers?command=${encodeURIComponent(spokenText)}`);
+        return;
+      }
     }
     if (parsed.intent === 'customer' && parsed.customerId) {
       navigate(`/customers/${parsed.customerId}`);
@@ -68,10 +167,10 @@ export default function VoiceScreen() {
   };
 
   const toggleListening = () => {
+    if (speechTimersRef.current.process || voiceStatus === 'processing') return;
     setError('');
-    if (listening) {
-      recognitionRef.current?.stop();
-      setListening(false);
+    if (listeningRef.current) {
+      finishListeningRef.current?.();
       return;
     }
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -82,28 +181,147 @@ export default function VoiceScreen() {
     const recognition = new SpeechRecognition();
     recognition.lang = getSpeechLocale(language || user?.preferredLanguage);
     recognition.interimResults = true;
-    recognition.continuous = false;
-    recognition.onresult = (event) => {
-      const result = Array.from(event.results).map((entry) => entry[0].transcript).join('');
-      setTranscript(result);
-      if (event.results[event.results.length - 1].isFinal) {
-        setListening(false);
-        reviewCommand(result);
+    recognition.continuous = true;
+    transcriptRef.current = '';
+    confidenceRef.current = null;
+    stoppingRef.current = false;
+    listeningRef.current = true;
+    let speechActive = false;
+    let transcriptPrefix = '';
+    let sessionTranscript = '';
+
+    const finishListening = () => {
+      if (!listeningRef.current) return;
+      stoppingRef.current = true;
+      listeningRef.current = false;
+      clearTimeout(speechTimersRef.current.silence);
+      clearTimeout(speechTimersRef.current.maximum);
+      clearTimeout(speechTimersRef.current.restart);
+      speechTimersRef.current.restart = null;
+      try {
+        recognition.stop();
+      } catch (stopError) {
+        if (stopError.name !== 'InvalidStateError') throw stopError;
+      }
+      setListening(false);
+
+      const text = transcriptRef.current.trim();
+      const words = text.split(/\s+/).filter(Boolean);
+      const lowConfidence = confidenceRef.current !== null && confidenceRef.current < 0.55;
+      const incomplete = words.length < 2;
+      setTranscript(text);
+      setVoiceStatus('recognized');
+      speechTimersRef.current.process = setTimeout(() => {
+        speechTimersRef.current.process = null;
+        if (!text || lowConfidence || incomplete) {
+          setError(t('voice.fullCommandRequired'));
+          setVoiceStatus('idle');
+          return;
+        }
+        setVoiceStatus('processing');
+        reviewCommand(text);
+      }, 1000);
+    };
+    finishListeningRef.current = finishListening;
+
+    const resetSilenceTimer = () => {
+      clearTimeout(speechTimersRef.current.silence);
+      if (!speechActive && transcriptRef.current) {
+        speechTimersRef.current.silence = setTimeout(finishListening, 2000);
       }
     };
+
+    const scheduleRecognitionRestart = () => {
+      if (!listeningRef.current || stoppingRef.current || speechTimersRef.current.restart) return;
+      speechTimersRef.current.restart = setTimeout(() => {
+        speechTimersRef.current.restart = null;
+        if (!listeningRef.current || stoppingRef.current) return;
+        try {
+          recognition.start();
+        } catch (restartError) {
+          if (restartError.name === 'InvalidStateError') {
+            scheduleRecognitionRestart();
+            return;
+          }
+          stoppingRef.current = true;
+          listeningRef.current = false;
+          clearTimeout(speechTimersRef.current.silence);
+          clearTimeout(speechTimersRef.current.maximum);
+          setListening(false);
+          setError(restartError.name === 'NotAllowedError' ? t('errors.micBlocked') : t('errors.couldNotHear'));
+        }
+      }, 250);
+    };
+
+    recognition.onresult = (event) => {
+      sessionTranscript = Array.from(event.results)
+        .map((entry) => entry[0].transcript)
+        .filter(Boolean)
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!sessionTranscript) return;
+      const current = sessionTranscript.toLocaleLowerCase();
+      const prefix = transcriptPrefix.toLocaleLowerCase();
+      transcriptRef.current = prefix && current.startsWith(prefix)
+        ? sessionTranscript
+        : [transcriptPrefix, sessionTranscript].filter(Boolean).join(' ');
+      setTranscript(transcriptRef.current);
+      const confidences = Array.from(event.results)
+        .filter((entry) => entry.isFinal && Number.isFinite(entry[0].confidence) && entry[0].confidence > 0)
+        .map((entry) => entry[0].confidence);
+      if (confidences.length) confidenceRef.current = confidences.reduce((sum, value) => sum + value, 0) / confidences.length;
+      resetSilenceTimer();
+    };
+    recognition.onspeechstart = () => {
+      speechActive = true;
+      clearTimeout(speechTimersRef.current.silence);
+    };
+    recognition.onspeechend = () => {
+      speechActive = false;
+      resetSilenceTimer();
+    };
     recognition.onerror = (event) => {
+      if (stoppingRef.current) return;
+      if (event.error === 'no-speech') {
+        speechActive = false;
+        resetSilenceTimer();
+        scheduleRecognitionRestart();
+        return;
+      }
+      stoppingRef.current = true;
+      listeningRef.current = false;
+      clearTimeout(speechTimersRef.current.silence);
+      clearTimeout(speechTimersRef.current.maximum);
+      clearTimeout(speechTimersRef.current.restart);
+      speechTimersRef.current.restart = null;
       setListening(false);
+      setVoiceStatus('idle');
       setError(event.error === 'not-allowed'
         ? t('errors.micBlocked')
-        : t('errors.couldNotHear'));
+        : event.error === 'network'
+          ? t('errors.network')
+          : t('errors.couldNotHear'));
     };
-    recognition.onend = () => setListening(false);
+    recognition.onstart = () => setListening(true);
+    recognition.onend = () => {
+      if (!listeningRef.current || stoppingRef.current) return;
+      if (transcriptRef.current) transcriptPrefix = transcriptRef.current;
+      sessionTranscript = '';
+      speechActive = false;
+      resetSilenceTimer();
+      scheduleRecognitionRestart();
+    };
     recognitionRef.current = recognition;
     setTranscript('');
     setListening(true);
+    setVoiceStatus('listening');
     try {
       recognition.start();
+      speechTimersRef.current.maximum = setTimeout(finishListening, 9000);
     } catch (recognitionError) {
+      stoppingRef.current = true;
+      listeningRef.current = false;
       setListening(false);
       setError(t('errors.micStart'));
     }
@@ -131,25 +349,15 @@ export default function VoiceScreen() {
         return;
       }
     }
-    setSaving(true);
-    try {
-      const { data } = await api.post('/transactions', {
-        customerId,
-        amount: Number(amount),
-        type,
-        transactionDate,
-        dueDate: type === 'credit' ? dueDate : null,
-        voiceInput: transcript,
-        detectedLanguage: preview.detectedLanguage,
-        confirmed: true,
-      });
-      setSavedTransaction(data.transaction);
-      setPreview(null);
-    } catch (requestError) {
-      setError(getApiError(requestError, language));
-    } finally {
-      setSaving(false);
-    }
+    await persistTransaction({
+      customerId,
+      amount,
+      type,
+      transactionDate,
+      dueDate,
+      voiceInput: transcript,
+      detectedLanguage: preview.detectedLanguage,
+    });
   };
 
   const selectedCustomer = customers.find((customer) => customer.id === customerId);
@@ -171,6 +379,8 @@ export default function VoiceScreen() {
             <strong className="listening-label">{customersLoading ? t('voice.loadingCustomers') : listening ? t('voice.listening') : t('voice.tapMic')}</strong>
             <div className={`voice-wave${listening ? ' wave-active' : ''}`} aria-hidden="true">{Array.from({ length: 25 }, (_, index) => <i key={index} />)}</div>
             {transcript && <div className="recognized-text"><span>{t('voice.heard')}</span><p>“{transcript}”</p></div>}
+            {voiceStatus === 'recognized' && <div className="voice-message" role="status">{t('voice.processing')}</div>}
+            {voiceStatus === 'processing' && <div className="voice-message" role="status">{t('voice.processing')}</div>}
             <p className="voice-tip"><Icon name="info" size={16} /><span>{t('voice.tryExample')}</span></p>
             <details className="manual-command-details" open={!speechAvailable}>
               <summary>{speechAvailable ? t('voice.manualSummary') : t('voice.manualSummaryUnsupported')}</summary>
@@ -240,7 +450,7 @@ export default function VoiceScreen() {
             {type === 'payment' && selectedCustomer && <p className="balance-hint">{t('voice.outstanding', { amount: formatCurrency(selectedCustomer.balance) })}</p>}
             {error && <p className="auth-error" role="alert">{error}</p>}
             <div className="confirmation-actions">
-              <button className="button button-outline" type="button" onClick={() => { setPreview(null); setError(''); setTranscript(''); }}>{t('voice.cancel')}</button>
+              <button className="button button-outline" type="button" onClick={() => { setPreview(null); setError(''); setTranscript(''); setVoiceStatus('idle'); }}>{t('voice.cancel')}</button>
               {editing
                 ? <button className="button button-outline" type="button" onClick={() => setEditing(false)}>{t('voice.doneEditing')}</button>
                 : <button className="button button-outline" type="button" onClick={() => setEditing(true)}>{t('voice.editDetails')}</button>}

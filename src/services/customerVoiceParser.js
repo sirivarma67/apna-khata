@@ -7,6 +7,7 @@ const actionPatterns = [
 
 const commandWords = /\b(customer|customers|please|the|for|a|an|name|account|khata|my|from|list)\b/giu;
 const indicCommandWords = /(^|\s)(?:వినియోగదారు|వినియోగదారుని|పేరు|దయచేసి|ఖాతా|ని|ను|కు|తో|ग्राहक|कृपया|नाम|खाता|को|का|की)(?=\s|$)/gu;
+const customerFieldSuffix = /\b(?:phone(?:\s+number)?|mobile(?:\s+number)?|address|details|contact)\b.*$/iu;
 const aliases = {
   anjali: ['anjali', 'అంజలి', 'अंजलि'],
   kiran: ['kiran', 'కిరణ్', 'किरण'],
@@ -43,6 +44,7 @@ export function parseCustomerCommand(transcript) {
   if (!match) return null;
   const [intent, pattern] = match;
   let name = transcript.replace(pattern, ' ').replace(commandWords, ' ').replace(indicCommandWords, '$1 ');
+  name = name.replace(customerFieldSuffix, ' ');
   name = name.replace(/^[\s,.:;!?-]+|[\s,.:;!?-]+$/g, '').replace(/\s+/g, ' ');
   return name ? { intent, name } : null;
 }
@@ -69,7 +71,10 @@ export function findCustomerCandidate(name, customers) {
         variants.add(canonical);
       }
     }
-    let score = 0;
+    let score = customerName.includes(normalized)
+      || customerName.split(' ').some((part) => part.startsWith(normalized))
+      ? 1
+      : 0;
     for (const queryVariant of queryVariants) {
       for (const customerVariant of variants) {
         if (queryVariant === customerVariant) score = Math.max(score, 1);

@@ -4,7 +4,7 @@ import useTranslation from '../../i18n/useTranslation.js';
 
 const actions = [
   { to: '/voice', key: 'quick.speak', icon: 'mic', tone: 'green' },
-  { to: '/customers', key: 'quick.addCustomer', icon: 'plus', tone: 'orange' },
+  { to: '/customers?manualAdd=1', key: 'quick.addCustomer', icon: 'plus', tone: 'orange' },
   { to: '/customers?filter=due', key: 'quick.dues', icon: 'clock', tone: 'blue' },
 ];
 

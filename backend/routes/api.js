@@ -2,20 +2,22 @@ import { randomInt, timingSafeEqual } from 'node:crypto';
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
 import requireAuth from '../middleware/requireAuth.js';
 import {
   createCustomer,
   createShopkeeper,
   createTransaction,
   deleteCustomer,
+  deleteTransaction,
   findCustomer,
   findShopkeeperByPhone,
   getShopkeeperById,
   listCustomers,
   listTransactions,
-  seedDemoData,
   updateCustomer,
   updateShopkeeper,
+  updateTransaction,
 } from '../services/dataStore.js';
 import { addDaysToISODate, indiaDate, isValidISODate } from '../utils/dates.js';
 
@@ -44,11 +46,15 @@ function sendError(response, status, message) {
 }
 
 function phoneValue(value) {
-  return typeof value === 'string' ? value.replace(/[^\d+]/g, '') : '';
+  if (typeof value !== 'string') return '';
+  const digits = value.replace(/\D/g, '');
+  if (digits.length === 10) return `+91${digits}`;
+  if (digits.length === 11 && digits.startsWith('0')) return `+91${digits.slice(1)}`;
+  return digits ? `+${digits}` : '';
 }
 
 function isValidPhone(value) {
-  return /^\+?\d{10,15}$/.test(value);
+  return /^\+\d{10,15}$/.test(value);
 }
 
 function compareCodes(left, right) {
@@ -64,18 +70,40 @@ function normalizeCustomerInput(body, { partial = false } = {}) {
       if (!partial && field !== 'address') return { error: `${field} is required.` };
       continue;
     }
+    if (body.voiceCreated === true && field === 'phone' && body[field] === '') {
+      result[field] = '';
+      continue;
+    }
     if (typeof body[field] !== 'string') return { error: `${field} must be text.` };
     const value = body[field].trim();
     if (field === 'name' && (!value || value.length > 70)) return { error: 'Enter a name up to 70 characters.' };
-    if (field === 'phone' && (!isValidPhone(phoneValue(value)) || value.length > 20)) return { error: 'Enter a valid phone number.' };
+    if (field === 'phone') {
+      const formattedPhone = formatPhone(value);
+      if (!isValidPhone(phoneValue(formattedPhone)) || formattedPhone.length > 20) return { error: 'Enter a valid phone number.' };
+      result[field] = formattedPhone;
+      continue;
+    }
     if (field === 'address' && value.length > 200) return { error: 'Address must be 200 characters or fewer.' };
     result[field] = value;
   }
   return { value: result };
 }
 
+function formatPhone(value) {
+  const digits = String(value || '').replace(/\D/g, '');
+  if (digits.length === 10) return `+91 ${digits.slice(0, 5)} ${digits.slice(5)}`;
+  if (digits.length === 12 && digits.startsWith('91')) return `+91 ${digits.slice(2, 7)} ${digits.slice(7)}`;
+  return String(value || '').trim();
+}
+
 router.get('/health', (_request, response) => {
-  response.json({ status: 'ok', database: process.env.MONGODB_URI ? 'configured' : 'demo-memory' });
+  const connected = mongoose.connection.readyState === 1;
+  const localMode = !process.env.MONGODB_URI && process.env.NODE_ENV !== 'production';
+  const available = connected || localMode;
+  response.status(available ? 200 : 503).json({
+    status: available ? 'ok' : 'unavailable',
+    database: connected ? 'connected' : localMode ? 'local-storage' : 'disconnected',
+  });
 });
 
 router.post('/auth/request-otp', otpRateLimit, (request, response) => {
@@ -85,7 +113,7 @@ router.post('/auth/request-otp', otpRateLimit, (request, response) => {
     return sendError(response, 503, 'Phone verification is not configured. Connect an OTP provider before production use.');
   }
   const otp = process.env.NODE_ENV !== 'production'
-    ? (phone === (process.env.DEMO_PHONE || '9876543210') ? (process.env.DEMO_OTP || '123456') : String(randomInt(100000, 1000000)))
+    ? (phone === phoneValue(process.env.DEMO_PHONE || '9876543210') ? (process.env.DEMO_OTP || '123456') : String(randomInt(100000, 1000000)))
     : null;
   if (!otp) return sendError(response, 503, 'OTP delivery is unavailable.');
   for (const [pendingPhone, pending] of pendingOtps) {
@@ -111,7 +139,6 @@ router.post('/auth/verify-otp', otpVerifyRateLimit, async (request, response, ne
     }
     pendingOtps.delete(phone);
     let shopkeeper = await findShopkeeperByPhone(phone);
-    let isNewAccount = false;
     if (!shopkeeper) {
       shopkeeper = await createShopkeeper({
         phone,
@@ -119,15 +146,40 @@ router.post('/auth/verify-otp', otpVerifyRateLimit, async (request, response, ne
         shopName: typeof body.shopName === 'string' ? body.shopName.trim().slice(0, 100) : '',
         preferredLanguage: languages.has(body.preferredLanguage) ? body.preferredLanguage : 'en',
       });
-      isNewAccount = true;
     }
     if (!languages.has(shopkeeper.preferredLanguage)) {
       const normalizedShopkeeper = await updateShopkeeper(shopkeeper.id, { preferredLanguage: 'en' });
       if (!normalizedShopkeeper) return sendError(response, 401, 'Your account could not be found.');
       shopkeeper = normalizedShopkeeper;
     }
-    if (isNewAccount && process.env.NODE_ENV !== 'production' && phone === (process.env.DEMO_PHONE || '9876543210')) {
-      await seedDemoData(shopkeeper.id);
+    const token = jwt.sign({ sub: shopkeeper.id }, jwtSecret, { expiresIn: '12h' });
+    response.json({ token, user: shopkeeper });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/login', otpVerifyRateLimit, async (request, response, next) => {
+  try {
+    const body = request.body || {};
+    const phone = phoneValue(body.phoneNumber || body.phone);
+    const otp = typeof body.otp === 'string' ? body.otp.trim() : '';
+    if (!isValidPhone(phone) || !/^\d{6}$/.test(otp)) {
+      return sendError(response, 400, 'Enter your phone number and six-digit code.');
+    }
+    const pending = pendingOtps.get(phone);
+    if (!pending || pending.expiresAt < Date.now() || !compareCodes(otp, pending.code)) {
+      return sendError(response, 401, 'That code is invalid or has expired.');
+    }
+    pendingOtps.delete(phone);
+    let shopkeeper = await findShopkeeperByPhone(phone);
+    if (!shopkeeper) {
+      shopkeeper = await createShopkeeper({
+        phone,
+        ownerName: typeof body.name === 'string' ? body.name.trim().slice(0, 70) : '',
+        shopName: typeof body.shopName === 'string' ? body.shopName.trim().slice(0, 100) : '',
+        preferredLanguage: languages.has(body.preferredLanguage) ? body.preferredLanguage : 'en',
+      });
     }
     const token = jwt.sign({ sub: shopkeeper.id }, jwtSecret, { expiresIn: '12h' });
     response.json({ token, user: shopkeeper });
@@ -178,7 +230,17 @@ router.patch('/auth/profile', async (request, response, next) => {
 
 router.get('/customers', async (request, response, next) => {
   try {
-    response.json({ customers: await listCustomers(request.shopkeeperId) });
+    response.json({ customers: await listCustomers(request.shopkeeperId, request.query.q) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/customers/search', async (request, response, next) => {
+  try {
+    const query = String(request.query.q || '').trim();
+    if (!query) return sendError(response, 400, 'Enter a customer name to search.');
+    response.json({ customers: await listCustomers(request.shopkeeperId, query) });
   } catch (error) {
     next(error);
   }
@@ -188,6 +250,12 @@ router.post('/customers', async (request, response, next) => {
   try {
     const normalized = normalizeCustomerInput(request.body || {});
     if (normalized.error) return sendError(response, 400, normalized.error);
+    if (request.body?.voiceCreated === true) {
+      const existing = (await listCustomers(request.shopkeeperId)).find(
+        (customer) => customer.name.normalize('NFC').toLocaleLowerCase() === normalized.value.name.normalize('NFC').toLocaleLowerCase(),
+      );
+      if (existing) return response.status(200).json({ customer: existing, alreadyExists: true });
+    }
     const customer = await createCustomer(request.shopkeeperId, normalized.value);
     response.status(201).json({ customer });
   } catch (error) {
@@ -273,6 +341,48 @@ router.post('/transactions', async (request, response, next) => {
   }
 });
 
+router.patch('/transactions/:transactionId', async (request, response, next) => {
+  try {
+    const body = request.body || {};
+    if (body.confirmed !== true) return sendError(response, 400, 'Review and confirm the transaction before saving.');
+    if (body.type !== 'credit' && body.type !== 'payment') return sendError(response, 400, 'Choose credit or payment.');
+    const amount = Number(body.amount);
+    if (!Number.isSafeInteger(amount) || amount <= 0 || amount > 100000000) return sendError(response, 400, 'Enter a valid amount in rupees.');
+    const transactionDate = body.transactionDate;
+    if (!isValidISODate(transactionDate)) return sendError(response, 400, 'Choose a valid transaction date.');
+    const dueDate = body.type === 'credit'
+      ? body.dueDate || addDaysToISODate(transactionDate, 30)
+      : null;
+    if (dueDate && !isValidISODate(dueDate)) return sendError(response, 400, 'Choose a valid due date.');
+    const detectedLanguage = detectedLanguages.has(body.detectedLanguage) ? body.detectedLanguage : 'unknown';
+    const result = await updateTransaction(request.shopkeeperId, request.params.transactionId, {
+      type: body.type,
+      amount,
+      transactionDate,
+      dueDate,
+      voiceInput: typeof body.voiceInput === 'string' ? body.voiceInput.slice(0, 500) : '',
+      detectedLanguage,
+      confirmationStatus: 'confirmed',
+    });
+    if (result?.error === 'balance_exceeded') return sendError(response, 409, 'The edit would make the customer balance negative.');
+    if (!result) return sendError(response, 404, 'Transaction not found.');
+    response.json(result);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.delete('/transactions/:transactionId', async (request, response, next) => {
+  try {
+    const result = await deleteTransaction(request.shopkeeperId, request.params.transactionId);
+    if (result?.error === 'balance_exceeded') return sendError(response, 409, 'Deleting this transaction would make the customer balance negative.');
+    if (!result) return sendError(response, 404, 'Transaction not found.');
+    response.status(204).end();
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.get('/dashboard', async (request, response, next) => {
   try {
     const [customers, transactions] = await Promise.all([
@@ -286,18 +396,19 @@ router.get('/dashboard', async (request, response, next) => {
     const dueToday = pending.filter((customer) => customer.dueDate === today);
     const overdue = pending.filter((customer) => customer.dueDate && customer.dueDate < today);
     const dueTomorrow = pending.filter((customer) => customer.dueDate === tomorrow);
+    const summary = {
+      totalCustomers: customers.length,
+      outstandingAmount: pending.reduce((total, customer) => total + customer.balance, 0),
+      collectionToday: todayTransactions.filter((transaction) => transaction.type === 'payment').reduce((total, transaction) => total + transaction.amount, 0),
+      creditToday: todayTransactions.filter((transaction) => transaction.type === 'credit').reduce((total, transaction) => total + transaction.amount, 0),
+      pendingCustomers: pending.length,
+      dueToday: dueToday.length,
+      overdue: overdue.length,
+      dueTomorrow: dueTomorrow.length,
+    };
     response.json({
       date: today,
-      summary: {
-        totalCustomers: customers.length,
-        outstandingAmount: pending.reduce((total, customer) => total + customer.balance, 0),
-        collectionToday: todayTransactions.filter((transaction) => transaction.type === 'payment').reduce((total, transaction) => total + transaction.amount, 0),
-        creditToday: todayTransactions.filter((transaction) => transaction.type === 'credit').reduce((total, transaction) => total + transaction.amount, 0),
-        pendingCustomers: pending.length,
-        dueToday: dueToday.length,
-        overdue: overdue.length,
-        dueTomorrow: dueTomorrow.length,
-      },
+      summary,
       dueToday,
       overdue,
       dueTomorrow,
